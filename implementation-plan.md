@@ -575,6 +575,8 @@ The TUF `timestamp.json` expired (2026-04-17T17:04:28Z), blocking `flynn-host do
 - [x] Publish patched `flynn-host` binary via TUF (2026-05-05) — included in v20260505.0 release
 - [x] Full TUF repo rebuild with all Noble-based images and fixed binaries (2026-05-05) — see "Full TUF Rebuild v20260505.0" below
 - [x] Set up automated TUF timestamp refresh (CI cron job) to prevent metadata expiry (2026-05-03)
+- [ ] **Cluster-validate flynn `feat/runc-v151`** (runc v1.5.1 libcontainer migration, `9d61779c`): single-node Vagrant bootstrap on the dev machine — container start/attach/log streaming over the new host-side veth + `NetDevices` path, and a host-restart state-restore test (drain first: old `state.json` is not readable by the new binary). Then PR + merge to flynn `main`.
+- [ ] **Cluster-validate flynn `feat/router-controller-failover`** (`39d4247f`): on a live cluster, kill/roll the controller and confirm the router re-resolves and picks up a new route within ~15s without a router restart. Then PR + merge to flynn `main`.
 
 #### Single-Node Vagrant Integration Tests (2026-05-03)
 
@@ -1269,7 +1271,7 @@ The following Go code review items were fixed and verified (`go build ./...`, `g
 - [x] **MEDIUM**: Add post-update health checks (`curl --fail https://tuf.consolving.net/repository/root.json`) before declaring a refresh successful and before garbage-collecting the old CID. (5 attempts/5s, abort promotion on failure)
 - [x] **MEDIUM**: Keep the previous IPFS CID pinned for a grace period (15–30 min) after Traefik/container updates are confirmed healthy to avoid serving broken content during propagation. (CID_GRACE_SECONDS=1800, background unpin+GC)
 - [x] **MEDIUM**: `refresh-tuf-metadata.sh` should pin the new CID explicitly (`ipfs pin add "$NEW_CID"`) and write the CID file only after MFS, compose, and health checks succeed. (pin-add after add, CID file write after health pass)
-- [ ] **LOW**: Standardize the Docker exec user (`-u ipfs`) across all IPFS scripts.
+- [ ] **LOW**: Standardize the Docker exec user (`-u ipfs`) across all IPFS scripts. Note (2026-09-12): the scripts are dev-machine-only (`/opt/flynn-tuf-dl/`, not version-controlled — see `specs/dev-machine.md`); fold this into the same pass that gets them into the repo.
 
 ### Deprecated / Stale Code
 - [x] **MEDIUM**: Remove or replace stale `flynn.io` references (`bootstrap/discovery/discovery.go:100` discovery service, `cli/install.go:14` install docs). Note: `controller/schema/schema.go:45,67,69` cache keys retained (internal map keys, functionally harmless).
@@ -1278,7 +1280,7 @@ The following Go code review items were fixed and verified (`go build ./...`, `g
 - [x] **LOW**: Replace deprecated `os.SEEK_SET` with `io.SeekStart` in `tarreceive/main.go`.
 
 ### Maintainability / Technical Debt
-- [ ] **MEDIUM**: Refactor oversized functions: `host/libcontainer_backend.go:Run()` (~380 lines), `controller/scheduler/scheduler.go:Run()` and `ControllerPersistLoop()`, `pkg/sirenia/state/state.go:evalClusterState()`.
+- [ ] **MEDIUM**: Refactor oversized functions: `host/libcontainer_backend.go:Run()` (~380 lines), `controller/scheduler/scheduler.go:Run()` and `ControllerPersistLoop()`, `pkg/sirenia/state/state.go:evalClusterState()`. Note (2026-09-12): the `Run()` refactor must land **after** `feat/runc-v151` merges — that branch heavily rewrites `Run()` (networking/cgroup/init rework), so refactoring it on `main` first would guarantee conflicts.
 - [ ] **MEDIUM**: Address the most impactful TODO comments: scheduler async HTTP calls (`scheduler.go:163`), job attach context cancellation (`controller/jobs.go:246`), host discovery retry (`host/host.go:263`), host updater custom flags (`host/cli/update.go:207`), route non-default ports (`controller/data/route.go:68,90`), job validation (`controller/data/jobs.go:39`).
 - [ ] **LOW**: Make hardcoded tuning parameters configurable (`host/libcontainer_backend.go` paths/MTU/PATH, `appliance/postgresql/process.go` `max_connections`/`shared_buffers`, `controller/scheduler/scheduler.go` buffer sizes/timeouts, `discoverd/server/store.go` Raft timeouts).
 - [ ] **LOW**: Add HTTP server timeouts (`ReadTimeout`/`WriteTimeout`/`IdleTimeout`) to public/internal endpoints (`controller`, `gitreceive`, `blobstore`, appliance APIs, scheduler).
@@ -1376,11 +1378,13 @@ Implementing issue #12: integrate `pkg/autocert` (lego v4-based ACME manager, fo
 - [x] Deploy the `syncRouteCert` fix to the live cluster via a new TUF release — done 2026-09-07 (v20260907.0).
 - [x] Persist ACME config (bootstrap env or Postgres) so controller restarts don't wipe it. — done 2026-09-08 via controller release env (`ACME_*` in release `5dbb9915`); survives controller restarts/rolls. A full cluster rebuild still loses it (bootstrap manifest does not carry `ACME_*` — remaining work below).
 - [x] Fix router controller-stream re-resolution on failure — 2026-09-12, flynn branch `feat/router-controller-failover` (commit `39d4247f`): discoverd-instance-watch failover + stop-aware resuming stream; unit-tested (`TestControllerStoreFailover`), pending cluster validation.
-- [ ] Fix host volume-decommission events FK violations.
-- [ ] Fix `release-and-sync.sh` self-deadlock (wrapper vs. nested sync-ipfs.sh lock) and lengthen health-check tolerance.
-- [ ] `handler.Headers` wiring on the controller API for strict TLS/SNI (cert must be served by router, not flynn-host).
+- [ ] Fix host volume-decommission events FK violations. Still present in code (2026-09-12 check): `VolumeRepo.Decommission` (`controller/data/volume.go:130`) inserts the event with `AppID: vol.AppID` unconditionally → SQLSTATE 23503 on orphaned volumes; needs an app-exists guard or event skip.
+- [ ] Fix `release-and-sync.sh` self-deadlock (wrapper vs. nested sync-ipfs.sh lock) and lengthen health-check tolerance. Note (2026-09-12): these scripts are **not version-controlled** — they live only at `/opt/flynn-tuf-dl/` on the dev machine (see `specs/dev-machine.md`); fix on the dev machine, then get them into the repo.
+- [ ] `handler.Headers` wiring on the controller API for strict TLS/SNI (cert must be served by router, not flynn-host). Still unwired (2026-09-12 check: no `handler.Headers` references anywhere in `controller/`).
 - [x] Open a PR for `feat/letsencrypt` referencing issue #12 — done: flynn PR #14, merged to main 2026-09-12 (`c358b7b0`).
-- [ ] Fix dashboard crashloop (`dashboard/api.go:49` panic) introduced with the bootstrap dashboard app.
+- [ ] Fix dashboard crashloop (`dashboard/api.go:49` panic) introduced with the bootstrap dashboard app. Panic site still present on main (2026-09-12 check: `APIHandler` → `cacheDashboardJS` `panic(err)`); the running cluster's dashboard is fine (later release), but the fix must ship as a proper rebuilt artifact via TUF/IPFS (bin-overrides banned after the 2026-09-09 incident) — tied to the "dashboard TUF target" gap.
+- [ ] Carry `ACME_*` env + the dashboard p22.de route + `INTERFACE_URL_DYNAMIC` in the bootstrap manifest so a full cluster rebuild recovers automatically (see the "Remaining TODO" notes below).
+- [ ] Fix node2 host rejoin — since 2026-09-09 node2 is a degraded/idle member: its flannel job was deleted, the locally-resurrected persistent job is unknown to the scheduler (`"unknown job"`), and node2 never reappears in the host discoverd service (see the residual-gap note under the node2 crash-loop incident).
 
 
 ## DNS resolution fix for hello.flynn.lab.p22.de
